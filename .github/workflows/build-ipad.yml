@@ -1,0 +1,72 @@
+# Builds the open-source iPhone/iPad app in apps/ios (version 3.1.1, no ads) WITHOUT code signing.
+# Sideloadly then signs the .ipa with your own Apple ID on Windows and installs it.
+name: Build Kumanda (unsigned iPad app)
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: Name shown under the icon on the home screen
+        default: Kumanda
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick Xcode (newest 26.x, otherwise the runner default)
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
+          xcodebuild -version
+
+      - name: Build without signing
+        working-directory: apps/ios
+        run: |
+          LOG="$RUNNER_TEMP/build.log"
+          if ! xcodebuild build \
+              -project another-iptv-player.xcodeproj \
+              -scheme another-iptv-player \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath "$RUNNER_TEMP/dd" \
+              -skipPackagePluginValidation \
+              -skipMacroValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" > "$LOG" 2>&1; then
+            echo "::group::Errors"; grep -E 'error:' "$LOG" | sort -u | head -60; echo "::endgroup::"
+            tail -60 "$LOG"
+            exit 1
+          fi
+          tail -3 "$LOG"
+
+      - name: Package .ipa
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+        run: |
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d | head -1)
+          echo "Built app: $APP"
+          mkdir -p "$RUNNER_TEMP/pkg/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/pkg/Payload/"
+          PLIST="$RUNNER_TEMP/pkg/Payload/$(basename "$APP")/Info.plist"
+          plutil -replace CFBundleDisplayName -string "$APP_NAME" "$PLIST"
+          echo "Version: $(plutil -extract CFBundleShortVersionString raw "$PLIST")"
+          echo "Name:    $(plutil -extract CFBundleDisplayName raw "$PLIST")"
+          cd "$RUNNER_TEMP/pkg" && zip -qry "$GITHUB_WORKSPACE/Kumanda.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/Kumanda.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kumanda-ipa
+          path: Kumanda.ipa
+          if-no-files-found: error
+          compression-level: 0
